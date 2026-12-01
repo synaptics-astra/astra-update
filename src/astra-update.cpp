@@ -12,7 +12,7 @@
 #include "flash_image.hpp"
 #include "astra_device.hpp"
 
-const std::string astraUpdateVersion = "2.1.0";
+const std::string astraUpdateVersion = "2.1.1";
 
 int main(int argc, char* argv[])
 {
