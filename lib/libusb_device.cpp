@@ -24,6 +24,12 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
 {
     ASTRA_LOG;
 
+    std::lock_guard<std::mutex> lock(m_closeMutex);
+    if (m_shutdown.load()) {
+        log(ASTRA_LOG_LEVEL_ERROR) << "Cannot open a USB device after it has been closed" << endLog;
+        return -1;
+    }
+
     int ret = 0;
 
     if (m_config) {
@@ -46,8 +52,25 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
     const int maxRetries = 4;
     const int retryDelayMs = 100;
     bool configValid = false;
+#ifdef PLATFORM_MACOS
+    bool retryDeviceOpen = false;
+#endif
 
     for (int attempt = 0; attempt < maxRetries; ++attempt) {
+#ifdef PLATFORM_MACOS
+        if (retryDeviceOpen) {
+            retryDeviceOpen = false;
+            log(ASTRA_LOG_LEVEL_INFO) << "Reopening USB device to retry exclusive configuration access" << endLog;
+            libusb_close(m_handle);
+            m_handle = nullptr;
+            ret = libusb_open(m_device, &m_handle);
+            if (ret < 0) {
+                log(ASTRA_LOG_LEVEL_ERROR) << "Failed to reopen USB device: "
+                    << libusb_error_name(ret) << endLog;
+                return -1;
+            }
+        }
+#endif
         if (m_config) {
             libusb_free_config_descriptor(m_config);
             m_config = nullptr;
@@ -70,6 +93,11 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
                     log(ASTRA_LOG_LEVEL_WARNING) << "Failed to select USB configuration: "
                         << libusb_error_name(ret) << endLog;
                     libusb_free_config_descriptor(firstConfig);
+#ifdef PLATFORM_MACOS
+                    // Darwin permits non-exclusive opens, but SetConfiguration then
+                    // reports NotOpen as NO_DEVICE. A fresh open can regain access.
+                    retryDeviceOpen = ret == LIBUSB_ERROR_NO_DEVICE;
+#endif
                 }
             } else {
                 log(ASTRA_LOG_LEVEL_WARNING) << "No active USB configuration and failed to read configuration 0: "
@@ -99,6 +127,13 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
     // If retries failed, reset the device to unstick it and return error
     // The reset will trigger re-enumeration and the transport will create a new device instance
     if (!configValid) {
+#ifdef PLATFORM_MACOS
+        if (retryDeviceOpen) {
+            log(ASTRA_LOG_LEVEL_ERROR) << "USB configuration unavailable after " << maxRetries
+                << " attempts; another application may hold exclusive device access" << endLog;
+            return -1;
+        }
+#endif
         log(ASTRA_LOG_LEVEL_WARNING) << "Config descriptor invalid after " << maxRetries
             << " attempts, resetting device" << endLog;
 

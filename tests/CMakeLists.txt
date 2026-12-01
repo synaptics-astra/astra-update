@@ -15,7 +15,7 @@ foreach(component IN ITEMS test-support image boot-image-collection boot-image d
         target_sources(${component}-test PRIVATE ${PROJECT_SOURCE_DIR}/lib/libusb_device.cpp)
         foreach(function IN ITEMS has_capability kernel_driver_active detach_kernel_driver get_device
             get_active_config_descriptor free_config_descriptor get_device_descriptor get_device_speed
-            claim_interface)
+            claim_interface get_config_descriptor set_configuration open close reset_device)
             target_compile_definitions(${component}-test PRIVATE
                 libusb_${function}=test_libusb_${function})
         endforeach()

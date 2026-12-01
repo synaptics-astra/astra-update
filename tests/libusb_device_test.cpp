@@ -19,6 +19,13 @@ struct KernelDriverState
     int queriedInterface = -1;
     int detachedInterface = -1;
     int claimedInterface = -1;
+    bool configurationMissing = false;
+    int configurationFailures = 0;
+    int configurations = 0;
+    int reopenResult = LIBUSB_SUCCESS;
+    int reopens = 0;
+    int closes = 0;
+    int resets = 0;
 } state;
 
 libusb_config_descriptor configuration{};
@@ -78,9 +85,51 @@ libusb_device * LIBUSB_CALL libusb_get_device(libusb_device_handle *)
 
 int LIBUSB_CALL libusb_get_active_config_descriptor(libusb_device *, libusb_config_descriptor **config)
 {
+    if (state.configurationMissing) {
+        *config = nullptr;
+        return LIBUSB_ERROR_NOT_FOUND;
+    }
     configuration.bNumInterfaces = 1;
     *config = &configuration;
     return LIBUSB_SUCCESS;
+}
+
+int LIBUSB_CALL libusb_get_config_descriptor(libusb_device *, uint8_t index,
+    libusb_config_descriptor **config)
+{
+    REQUIRE(index == 0);
+    configuration.bNumInterfaces = 1;
+    configuration.bConfigurationValue = 1;
+    *config = &configuration;
+    return LIBUSB_SUCCESS;
+}
+
+int LIBUSB_CALL libusb_set_configuration(libusb_device_handle *, int config)
+{
+    REQUIRE(config == 1);
+    ++state.configurations;
+    return state.configurations <= state.configurationFailures
+        ? LIBUSB_ERROR_NO_DEVICE : LIBUSB_SUCCESS;
+}
+
+int LIBUSB_CALL libusb_open(libusb_device *, libusb_device_handle **handle)
+{
+    REQUIRE(state.closes == state.reopens + 1);
+    REQUIRE(*handle == nullptr);
+    ++state.reopens;
+    *handle = nullptr;
+    return state.reopenResult;
+}
+
+void LIBUSB_CALL libusb_close(libusb_device_handle *)
+{
+    ++state.closes;
+}
+
+int LIBUSB_CALL libusb_reset_device(libusb_device_handle *)
+{
+    ++state.resets;
+    return LIBUSB_ERROR_NO_DEVICE;
 }
 
 void LIBUSB_CALL libusb_free_config_descriptor(libusb_config_descriptor *config)
@@ -116,6 +165,55 @@ int LIBUSB_CALL libusb_claim_interface(libusb_device_handle *, int interfaceNumb
 int main(int argc, char **argv)
 {
     test::Suite suite;
+    suite.Add("closed-device-cannot-be-reopened", [] {
+        state = {};
+        TestDevice device;
+        device.Close();
+        REQUIRE(Open(device) == -1);
+        REQUIRE(state.claims == 0 && state.configurations == 0 && state.reopens == 0);
+    });
+#ifdef PLATFORM_MACOS
+    suite.Add("configuration-contention-reopens-before-retrying", [] {
+        state = {};
+        state.configurationMissing = true;
+        state.configurationFailures = 1;
+        RequireInterfaceClaim();
+        REQUIRE(state.configurations == 2);
+        REQUIRE(state.closes == 1 && state.reopens == 1);
+        REQUIRE(state.resets == 0 && state.detaches == 0);
+    });
+    suite.Add("configuration-contention-can-survive-more-than-one-reopen", [] {
+        state = {};
+        state.configurationMissing = true;
+        state.configurationFailures = 2;
+        RequireInterfaceClaim();
+        REQUIRE(state.configurations == 3);
+        REQUIRE(state.closes == 2 && state.reopens == 2);
+        REQUIRE(state.resets == 0);
+    });
+    suite.Add("persistent-configuration-contention-is-bounded-without-reset", [] {
+        state = {};
+        state.configurationMissing = true;
+        state.configurationFailures = 100;
+        TestDevice device;
+        REQUIRE(Open(device) == -1);
+        REQUIRE(state.configurations == 4 && state.reopens == 3);
+        REQUIRE(state.closes == state.reopens);
+        REQUIRE(state.claims == 0 && state.resets == 0 && state.detaches == 0);
+    });
+    suite.Add("failed-reopen-aborts-without-reset-or-claim", [] {
+        for (const int error : {LIBUSB_ERROR_NO_DEVICE, LIBUSB_ERROR_ACCESS}) {
+            state = {};
+            state.configurationMissing = true;
+            state.configurationFailures = 1;
+            state.reopenResult = error;
+            TestDevice device;
+            REQUIRE(Open(device) == -1);
+            REQUIRE(state.configurations == 1 && state.reopens == 1 && state.closes == 1);
+            REQUIRE(state.claims == 0 && state.resets == 0);
+        }
+    });
+#endif
     suite.Add("claimable-interface-needs-no-detach-permission-even-with-reported-driver", [] {
         state = {};
         state.active = 1;
