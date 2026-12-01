@@ -24,6 +24,12 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
 {
     ASTRA_LOG;
 
+    std::lock_guard<std::mutex> lock(m_closeMutex);
+    if (m_shutdown.load()) {
+        log(ASTRA_LOG_LEVEL_ERROR) << "Cannot open a USB device after it has been closed" << endLog;
+        return -1;
+    }
+
     int ret = 0;
 
     if (m_config) {
@@ -42,23 +48,29 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
 
     m_usbEventCallback = usbEventCallback;
 
-    // Detach kernel driver early - this can help with config descriptor access
-    // LIBUSB_ERROR_NOT_FOUND means no driver attached, LIBUSB_ERROR_INVALID_PARAM can occur
-    // if the device is in a bad state (e.g., 0 interfaces) - let the retry loop handle it
-    if (libusb_has_capability(LIBUSB_CAP_SUPPORTS_DETACH_KERNEL_DRIVER)) {
-        ret = libusb_detach_kernel_driver(m_handle, 0);
-        if (ret < 0 && ret != LIBUSB_ERROR_NOT_FOUND && ret != LIBUSB_ERROR_INVALID_PARAM) {
-            log(ASTRA_LOG_LEVEL_ERROR) << "Failed to detach kernel driver: " << libusb_error_name(ret) << endLog;
-            return -1;
-        }
-    }
-
     // Get config descriptor with retry logic - device may be in transitional state
     const int maxRetries = 4;
     const int retryDelayMs = 100;
     bool configValid = false;
+#ifdef PLATFORM_MACOS
+    bool retryDeviceOpen = false;
+#endif
 
     for (int attempt = 0; attempt < maxRetries; ++attempt) {
+#ifdef PLATFORM_MACOS
+        if (retryDeviceOpen) {
+            retryDeviceOpen = false;
+            log(ASTRA_LOG_LEVEL_INFO) << "Reopening USB device to retry exclusive configuration access" << endLog;
+            libusb_close(m_handle);
+            m_handle = nullptr;
+            ret = libusb_open(m_device, &m_handle);
+            if (ret < 0) {
+                log(ASTRA_LOG_LEVEL_ERROR) << "Failed to reopen USB device: "
+                    << libusb_error_name(ret) << endLog;
+                return -1;
+            }
+        }
+#endif
         if (m_config) {
             libusb_free_config_descriptor(m_config);
             m_config = nullptr;
@@ -81,6 +93,11 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
                     log(ASTRA_LOG_LEVEL_WARNING) << "Failed to select USB configuration: "
                         << libusb_error_name(ret) << endLog;
                     libusb_free_config_descriptor(firstConfig);
+#ifdef PLATFORM_MACOS
+                    // Darwin permits non-exclusive opens, but SetConfiguration then
+                    // reports NotOpen as NO_DEVICE. A fresh open can regain access.
+                    retryDeviceOpen = ret == LIBUSB_ERROR_NO_DEVICE;
+#endif
                 }
             } else {
                 log(ASTRA_LOG_LEVEL_WARNING) << "No active USB configuration and failed to read configuration 0: "
@@ -110,6 +127,13 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
     // If retries failed, reset the device to unstick it and return error
     // The reset will trigger re-enumeration and the transport will create a new device instance
     if (!configValid) {
+#ifdef PLATFORM_MACOS
+        if (retryDeviceOpen) {
+            log(ASTRA_LOG_LEVEL_ERROR) << "USB configuration unavailable after " << maxRetries
+                << " attempts; another application may hold exclusive device access" << endLog;
+            return -1;
+        }
+#endif
         log(ASTRA_LOG_LEVEL_WARNING) << "Config descriptor invalid after " << maxRetries
             << " attempts, resetting device" << endLog;
 
@@ -183,6 +207,29 @@ int LibUSBDevice::Open(std::function<void(USBEvent event, uint8_t *buf, size_t s
     }
 
     ret = libusb_claim_interface(m_handle, m_interfaceNumber);
+    // A reported driver need not prevent access; avoid privileged detachment
+    // unless claiming the interface actually fails because it is busy.
+    if (ret == LIBUSB_ERROR_BUSY &&
+        libusb_has_capability(LIBUSB_CAP_SUPPORTS_DETACH_KERNEL_DRIVER)) {
+        log(ASTRA_LOG_LEVEL_DEBUG) << "Interface " << m_interfaceNumber
+            << " is busy; checking whether kernel-driver detachment is required" << endLog;
+        const int driverActive = libusb_kernel_driver_active(m_handle, m_interfaceNumber);
+        if (driverActive < 0) {
+            log(ASTRA_LOG_LEVEL_ERROR) << "Failed to query kernel driver: "
+                << libusb_error_name(driverActive) << endLog;
+            return -1;
+        }
+        if (driverActive == 1) {
+            const int detachRet = libusb_detach_kernel_driver(m_handle, m_interfaceNumber);
+            if (detachRet < 0 && detachRet != LIBUSB_ERROR_NOT_FOUND &&
+                detachRet != LIBUSB_ERROR_INVALID_PARAM) {
+                log(ASTRA_LOG_LEVEL_ERROR) << "Failed to detach kernel driver: "
+                    << libusb_error_name(detachRet) << endLog;
+                return -1;
+            }
+            ret = libusb_claim_interface(m_handle, m_interfaceNumber);
+        }
+    }
     if (ret < 0) {
         log(ASTRA_LOG_LEVEL_ERROR) << "Failed to claim interface: " << libusb_error_name(ret) << endLog;
         return -1;

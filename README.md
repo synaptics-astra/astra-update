@@ -348,6 +348,42 @@ Then restart udev:
     sudo udevadm trigger
 ```
 
+### Running on macOS
+
+Run Astra Update as your ordinary user; no separate USB driver or udev rules
+are needed for claimable fastboot interfaces. The libusb backend first tries to
+claim the selected interface without detaching a driver. Only if the claim
+returns `LIBUSB_ERROR_BUSY` does it check for an attached kernel driver and
+attempt detachment before retrying the claim. Merely reporting an attached
+driver or supporting detachment does not mean that detachment is necessary or
+permitted: an unnecessary detach attempt can fail with `LIBUSB_ERROR_ACCESS`
+on macOS even when claiming the interface works.
+
+Other USB clients, including browser discovery, can temporarily prevent
+exclusive device access during re-enumeration. In this case libusb can return a
+non-exclusive handle, and selecting a configuration can fail with
+`LIBUSB_ERROR_NO_DEVICE` even though the board is connected. On macOS, Astra
+closes and reopens that handle before retrying configuration selection, using
+the existing limit of four attempts spaced 100 ms apart. It does not reset the
+device if this contention persists. Enable `--usb-debug` to check for
+`USBDeviceOpen: another process has device opened for exclusive access` and
+look for Astra's `Reopening USB device to retry exclusive configuration access`.
+If another application keeps the device open, release its connection to the
+board and run only one Astra boot/update instance; normal browser discovery
+should not require quitting the browser.
+
+If a driver really is attached, detaching it may still require additional
+privileges. Driver-query and detach errors are reported rather than silently
+ignored. After changing the native library, rebuild and reinstall the Python
+bindings if you use them; an already installed wheel does not pick up source
+changes. See [PYTHON_BINDINGS.md](PYTHON_BINDINGS.md).
+
+For SL26XX CDC bootstrap failures before fastboot, serial read/write errors
+include their OS `errno` in the native log. To isolate bootstrap without
+writing board storage, use `astra-boot-py <usbBOOTimg> --boot-stage sysmgr --debug`.
+This uploads boot components into RAM and stops at SysMgr; it does not flash SPI
+or eMMC.
+
 ## Python Bindings
 
 The Python package and CLI are documented in

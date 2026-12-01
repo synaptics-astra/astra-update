@@ -115,6 +115,8 @@ int PosixUSBCDCDevice::Write(uint8_t *data, size_t size, int *transferred)
     ASTRA_LOG;
 
     if (!m_running.load() || m_fd < 0) {
+        log(ASTRA_LOG_LEVEL_ERROR) << "Cannot write to serial device " << m_usbPath
+            << ": reader stopped or device closed" << endLog;
         if (transferred) {
             *transferred = 0;
         }
@@ -123,9 +125,11 @@ int PosixUSBCDCDevice::Write(uint8_t *data, size_t size, int *transferred)
 
     ssize_t bytesWritten = write(m_fd, data, size);
     if (bytesWritten < 0) {
-        log(ASTRA_LOG_LEVEL_ERROR) << "Serial write failed on " << m_usbPath << " errno: " << errno << endLog;
+        const int writeError = errno;
+        log(ASTRA_LOG_LEVEL_ERROR) << "Serial write failed on " << m_usbPath
+            << " errno: " << writeError << endLog;
 
-        if (errno == ENODEV || errno == EIO || errno == EBADF) {
+        if (writeError == ENODEV || writeError == EIO || writeError == EBADF) {
             CallbackEvent event;
             event.event = USB_DEVICE_EVENT_NO_DEVICE;
             {
@@ -140,6 +144,11 @@ int PosixUSBCDCDevice::Write(uint8_t *data, size_t size, int *transferred)
             *transferred = 0;
         }
         return -1;
+    }
+
+    if (bytesWritten == 0 && size != 0) {
+        log(ASTRA_LOG_LEVEL_ERROR) << "Serial write made no progress on " << m_usbPath
+            << " while sending " << size << " bytes" << endLog;
     }
 
     if (transferred) {
@@ -172,11 +181,12 @@ void PosixUSBCDCDevice::ReaderThread()
             continue;
         }
 
-        if (errno == EINTR) {
+        const int readError = errno;
+        if (readError == EINTR) {
             continue;
         }
 
-        if ((errno == EAGAIN || errno == EWOULDBLOCK) && m_running.load()) {
+        if ((readError == EAGAIN || readError == EWOULDBLOCK) && m_running.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
@@ -185,8 +195,10 @@ void PosixUSBCDCDevice::ReaderThread()
             break;
         }
 
+        log(ASTRA_LOG_LEVEL_ERROR) << "Serial read failed on " << m_usbPath
+            << " errno: " << readError << endLog;
         CallbackEvent event;
-        if (errno == ENODEV || errno == EIO || errno == EBADF) {
+        if (readError == ENODEV || readError == EIO || readError == EBADF) {
             event.event = USB_DEVICE_EVENT_NO_DEVICE;
         } else {
             event.event = USB_DEVICE_EVENT_TRANSFER_ERROR;
