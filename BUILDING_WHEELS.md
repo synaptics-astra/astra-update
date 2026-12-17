@@ -72,7 +72,9 @@ pipx run --spec "cibuildwheel>=4,<5" cibuildwheel --output-dir wheelhouse
 
 ### Linux
 
-Prerequisites: Docker (running) and `pipx`.
+Prerequisites: Docker (running) and `pipx`. Building `aarch64` wheels on an
+`x86_64` host also requires Docker's QEMU/binfmt support; alternatively, build
+on a native ARM64 Linux host.
 
 ```bash
 cd astra-update
@@ -81,7 +83,9 @@ pipx run --spec "cibuildwheel>=4,<5" cibuildwheel --platform linux --output-dir 
 
 - The build runs inside a manylinux container, so wheels work on most distros.
 - The first run downloads the container image.
-- Output: `wheelhouse/astra_update-*-manylinux_2_28_x86_64.whl`, one per Python version.
+- Output includes `wheelhouse/astra_update-*-manylinux_2_28_x86_64.whl` and
+  `wheelhouse/astra_update-*-manylinux_2_28_aarch64.whl`, one per Python
+  version and architecture.
 
 ### macOS
 
@@ -176,7 +180,8 @@ twine check wheelhouse/*.whl
 ## Collect and share
 
 1. Copy the `wheelhouse/` contents from each OS into one folder.
-2. Expected set per Python version: `manylinux_2_28_x86_64`, `macosx_*_arm64`, `macosx_*_x86_64`, `win_amd64`.
+2. Expected set per Python version: `manylinux_2_28_x86_64`,
+   `manylinux_2_28_aarch64`, `macosx_*_arm64`, `macosx_*_x86_64`, `win_amd64`.
 3. Share via a GitHub Release on your fork, or upload to PyPI with `twine upload wheelhouse/*.whl` (use a distinct package name if this isn't the official project).
 
 ---
