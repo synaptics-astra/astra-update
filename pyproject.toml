@@ -28,8 +28,9 @@ skip = "*-musllinux_*"
 test-command = "python -c \"import astra_update\""
 
 [tool.cibuildwheel.linux]
-archs = ["x86_64"]
+archs = ["x86_64", "aarch64"]
 manylinux-x86_64-image = "manylinux_2_28"
+manylinux-aarch64-image = "manylinux_2_28"
 before-all = "dnf install -y systemd-devel"
 repair-wheel-command = "auditwheel repair --exclude libudev.so.1 -w {dest_dir} {wheel}"
 
